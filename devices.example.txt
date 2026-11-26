@@ -1,0 +1,4 @@
+# One firewall management IP (or hostname) per line. Lines starting with # are ignored.
+# Copy this to devices.txt and replace with your firewalls.
+192.0.2.10
+192.0.2.11

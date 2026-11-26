@@ -1,0 +1,17 @@
+# Build artifacts
+build/
+dist/
+*.spec.bak
+.venv/
+.venv-win/
+__pycache__/
+*.pyc
+
+# Runtime output
+output/
+
+# Your real firewall list (keep private)
+devices.txt
+
+# macOS
+.DS_Store
