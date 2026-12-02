@@ -348,6 +348,7 @@ class App(tk.Tk):
         username, password = self.user.get().strip(), self.pw.get()
         api_mode = self.tabs.index(self.tabs.select()) == 0
         config_mode = False
+        prepare = None
 
         if api_mode:
             reports = [r for r in api.CATALOG if self.report_vars[r.id].get()]
@@ -367,7 +368,14 @@ class App(tk.Tk):
                                        "(or an API key).")
                 return
             cmds = [r.label for r in reports]
-            job = lambda h: api.run_on_device_api(h, reports, username, password, key, settings)
+            # No key typed: the run thread gets one from the first firewall that answers
+            # and reuses it everywhere (see _get_shared_key).
+            shared = {"key": key}
+            job = lambda h: api.run_on_device_api(h, reports, username, password,
+                                                  shared["key"], settings)
+            if not key:
+                prepare = lambda run_hosts: self._get_shared_key(
+                    shared, run_hosts, username, password, settings)
             summary = (f"Collect from {len(hosts)} firewalls over the API (read-only)?\n\n"
                        + "\n".join(f"  • {c}" for c in cmds))
         else:
@@ -411,17 +419,42 @@ class App(tk.Tk):
         self.worker = threading.Thread(
             target=self._run_thread,
             args=(list(hosts), cmds, config_mode, job, settings,
-                  "api" if api_mode else "ssh", username),
+                  "api" if api_mode else "ssh", username, prepare),
             daemon=True)
         self.worker.start()
 
-    def _run_thread(self, hosts, cmds, config_mode, job, settings, method, username) -> None:
+    def _get_shared_key(self, shared: dict, hosts: list[str], username: str, password: str,
+                        settings: pr.Settings) -> str | None:
+        """Get one API key from the first firewall that answers; every firewall then uses
+        it. Returns an error message to stop the run, or None to go ahead."""
+        self.events.put(("status", "Getting the API key…"))
+        try:
+            shared["key"], src = api.shared_key(hosts, username, password, settings.conn_timeout)
+            pr.log.info("Using the API key from %s for every firewall", src)
+            self.events.put(("status", f"Got the API key from {src}. Running…"))
+        except api.AuthError as e:
+            # Stop here: the same bad password on 300 firewalls could lock the account
+            return (f"Login failed on the first firewall:\n{e}\n\nCheck the username and "
+                    "password. The run was stopped so the account isn't locked out.")
+        except Exception as e:
+            pr.log.warning("No firewall gave an API key (%s); each firewall will log in "
+                           "on its own", getattr(e, "reason", None) or e)
+        return None
+
+    def _run_thread(self, hosts, cmds, config_mode, job, settings, method, username,
+                    prepare=None) -> None:
         run_dir = pr.new_run_dir(OUTPUT_DIR)
         pr.setup_logging(run_dir)
         pr.log.info("GUI run started: %d firewalls, via=%s, mode=%s, commands=%s, user=%s",
                     len(hosts), method, "config" if config_mode else "op", cmds,
                     username or "(api key)")
         t0 = time.time()
+        if prepare:
+            problem = prepare(hosts)
+            if problem:
+                pr.log.error("Run stopped: %s", problem.splitlines()[1])
+                self.events.put(("aborted", (run_dir, problem)))
+                return
         done: list[pr.DeviceResult] = []
         pool = ThreadPoolExecutor(max_workers=settings.workers, thread_name_prefix="fw")
         futures = {pool.submit(job, h): h for h in hosts}
@@ -496,6 +529,19 @@ class App(tk.Tk):
                     self._show_device(payload)
                 elif kind == "finished":
                     self._finished(*payload)
+                elif kind == "status":
+                    self.status_var.set(payload)
+                elif kind == "aborted":
+                    run_dir, problem = payload
+                    self.last_run_dir = run_dir
+                    self.run_btn.configure(state="normal")
+                    self.stop_btn.configure(state="disabled")
+                    self.open_btn.configure(state="normal")
+                    self.status_var.set("Stopped: login failed")
+                    if self._quit_after_run:
+                        self.destroy()
+                        return
+                    messagebox.showerror("Login failed", problem)
         except queue.Empty:
             pass
         self.after(150, self._drain_events)

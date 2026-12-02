@@ -62,8 +62,11 @@ Section 2 has two tabs:
   Rules, profiles and objects come from the firewall's merged config, so rules pushed from
   Panorama/SCM are included (`rulebase` column: pre / local / post). **Other show command**
   takes a simple `show …` command (e.g. `show jobs all`) or raw XML API command.
-  Login: username/password (an API key is generated per firewall), or paste one API key
-  if the same key works on every firewall. The API account needs XML API permission.
+  Login: with a username/password, the tool gets one API key from the first firewall that
+  answers and uses it on every firewall. A firewall that rejects that key logs in on its
+  own instead. If the first login fails (wrong password), the run stops at once so the
+  account isn't locked out. You can also paste an API key instead. The account needs XML
+  API permission.
 - **Type CLI commands (SSH)**: as before. Use it for config changes or `| match`.
 
 When several reports are picked, each gets its own CSV (`results_<date_time>_<report>.csv`),

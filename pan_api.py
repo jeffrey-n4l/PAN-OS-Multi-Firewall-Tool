@@ -664,6 +664,51 @@ def custom_report(cmd: str) -> Report:
 # --------------------------------------------------------------------------------------
 # Per-firewall run
 # --------------------------------------------------------------------------------------
+def shared_key(hosts: list[str], username: str, password: str, timeout: int,
+               max_tries: int = 5) -> tuple[str, str]:
+    """Generate one API key from the first firewall that answers (tries up to max_tries).
+    Returns (key, host). Raises AuthError at once on bad credentials, so a wrong password
+    isn't tried on hundreds of firewalls (account lockout); raises OSError/ApiError if
+    none of the firewalls answered."""
+    last: Exception | None = None
+    for host in hosts[:max_tries]:
+        try:
+            log.info("Getting shared API key from %s", host)
+            return keygen(host, username, password, timeout), host
+        except AuthError:
+            raise
+        except Exception as e:
+            log.warning("Could not get API key from %s: %s", host,
+                        getattr(e, "reason", None) or e)
+            last = e
+    raise last or ApiError("no firewalls to get an API key from")
+
+
+def _collect(host: str, key: str, reports: list[Report], settings: pr.Settings,
+             dr: pr.DeviceResult) -> Session:
+    """Run every report on one firewall with the given key, filling dr.results."""
+    dr.results = []
+    s = Session(host, key, settings)
+    for rep in reports:
+        cr = pr.CommandResult(command=rep.label, parser="api")
+        try:
+            log.info("[%s] report: %s", host, rep.label)
+            cr.parsed = rep.run(s)
+            if isinstance(cr.parsed, list):
+                cr.raw = f"{len(cr.parsed)} rows"
+        except AuthError:
+            raise
+        except ApiError as e:
+            cr.error = str(e)
+        except (URLError, TimeoutError, ConnectionError, OSError):
+            raise                       # network problem -> retry the firewall
+        except Exception as e:          # parsing surprise: keep the other reports
+            cr.error = f"{type(e).__name__}: {e}"
+            log.exception("[%s] %s failed", host, rep.label)
+        dr.results.append(cr)
+    return s
+
+
 def run_on_device_api(host: str, reports: list[Report], username: str, password: str,
                       api_key: str, settings: pr.Settings) -> pr.DeviceResult:
     dr = pr.DeviceResult(host=host, started=datetime.now().isoformat(timespec="seconds"))
@@ -672,25 +717,20 @@ def run_on_device_api(host: str, reports: list[Report], username: str, password:
         dr.attempts, dr.results = attempt, []
         try:
             log.info("[%s] API attempt %d/%d", host, attempt, settings.retries + 1)
-            key = api_key or keygen(host, username, password, settings.conn_timeout)
-            s = Session(host, key, settings)
-            for rep in reports:
-                cr = pr.CommandResult(command=rep.label, parser="api")
+            if api_key:
                 try:
-                    log.info("[%s] report: %s", host, rep.label)
-                    cr.parsed = rep.run(s)
-                    if isinstance(cr.parsed, list):
-                        cr.raw = f"{len(cr.parsed)} rows"
+                    s = _collect(host, api_key, reports, settings, dr)
                 except AuthError:
-                    raise
-                except ApiError as e:
-                    cr.error = str(e)
-                except (URLError, TimeoutError, ConnectionError, OSError):
-                    raise                       # network problem -> retry the firewall
-                except Exception as e:          # parsing surprise: keep the other reports
-                    cr.error = f"{type(e).__name__}: {e}"
-                    log.exception("[%s] %s failed", host, rep.label)
-                dr.results.append(cr)
+                    if not (username and password):
+                        raise
+                    # This firewall doesn't accept the shared key: log in to it directly
+                    log.info("[%s] shared API key rejected; generating this firewall's own",
+                             host)
+                    s = _collect(host, keygen(host, username, password, settings.conn_timeout),
+                                 reports, settings, dr)
+            else:
+                s = _collect(host, keygen(host, username, password, settings.conn_timeout),
+                             reports, settings, dr)
             errors = [r for r in dr.results if r.error]
             dr.status = ("success" if not errors else
                          "partial" if len(errors) < len(dr.results) else "failed")
