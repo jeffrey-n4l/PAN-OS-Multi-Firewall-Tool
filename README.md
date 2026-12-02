@@ -70,7 +70,9 @@ Section 2 has two tabs:
 - **Type CLI commands (SSH)**: as before. Use it for config changes or `| match`.
 
 When several reports are picked, each gets its own CSV (`results_<date_time>_<report>.csv`),
-one row per rule/object/interface, with `host` as the first column.
+one row per rule/object/interface. Every CSV starts with the firewall's `hostname` and IP,
+and rows are sorted by hostname so each firewall's rows sit together (firewalls that
+failed go last).
 
 ## Use (terminal menu)
 
@@ -84,7 +86,7 @@ Results go to `output/<date_time>/`, e.g. `output/2026-11-25_08-40/`:
 
 | File | Contents |
 |---|---|
-| `results_<date_time>.csv` | host, status, then only the fields your command returned (plus `command` if you ran several, `error` if anything failed) |
+| `results_<date_time>.csv` | hostname, host, status, then only the fields your command returned (`error` if anything failed). Several commands or reports → one CSV each, `results_<date_time>_<name>.csv` |
 | `results_<date_time>.json` | Everything, including raw CLI output |
 | `run.log` | Timestamped log of every connection, attempt and command |
 | `failed_devices.txt` | Firewalls that failed. Load it from the menu (option 3) to re-run just those |
