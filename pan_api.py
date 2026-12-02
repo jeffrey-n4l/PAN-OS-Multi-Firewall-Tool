@@ -158,19 +158,19 @@ def compact(elem: ET.Element | None) -> str:
 
 
 def generic_rows(result: ET.Element) -> list[dict] | dict:
-    """Best effort for any op command: a list of <entry> rows if there are any,
-    otherwise one flat record, otherwise the plain text."""
-    best: list[ET.Element] = []
-    for el, _ in walk(result):
-        entries = el.findall("entry")
-        if len(entries) > len(best):
-            best = entries
-    if best:
-        return [flatten(e) for e in best]
+    """Best effort for any op command: a list of <entry> rows when the output IS a list
+    (entries directly under <result> or its only child), otherwise one flat record,
+    otherwise the plain text. Lists nested deeper (e.g. plugin versions inside system
+    info) stay inside the record instead of replacing it."""
+    kids = list(result)
+    containers = [result] + ([kids[0]] if len(kids) == 1 else [])
+    for c in containers:
+        entries = c.findall("entry")
+        if entries:
+            return [flatten(e) for e in entries]
     flat = flatten(result)
     if flat:
         # A lone wrapper (<result><system>...</system></result>) -> unwrap it
-        kids = list(result)
         if len(kids) == 1 and list(kids[0]):
             return flatten(kids[0])
         return flat
@@ -201,16 +201,33 @@ def location(ancestors: tuple) -> str:
     return " / ".join(parts) or "local"
 
 
+# Sections where tags like <address> or <zone> mean something other than an object
+# definition (interface IPv6 addresses, rule fields, system settings...).
+NOT_OBJECTS = {"network", "deviceconfig", "rulebase", "pre-rulebase", "post-rulebase",
+               "ipv6", "mgt-config", "log-settings", "global-protect", "rules"}
+
+
 def is_object_container(ancestors: tuple) -> bool:
-    """True when the parent of a container (address, service, profiles...) is shared,
-    a vsys, or a device group, i.e. a real object definition."""
-    if not ancestors:
-        return False
-    owner = ancestors[-1]
-    if owner.tag == "shared":
-        return True
-    return owner.tag == "entry" and len(ancestors) >= 2 and ancestors[-2].tag in (
-        "vsys", "device-group")
+    """True when a container (address, service, profiles...) holds object definitions:
+    anywhere except inside interface/system/rule sections. Deliberately loose about
+    the owner (shared, vsys, device group, Panorama-pushed block...) because the
+    merged config layout varies with how the firewall is managed."""
+    return not any(a.tag in NOT_OBJECTS for a in ancestors)
+
+
+def as_xml(result: ET.Element) -> ET.Element:
+    """Some PAN-OS versions return config as escaped text inside <result>; parse it."""
+    body = (result.text or "").strip()
+    if not len(result) and body.startswith("<"):
+        try:
+            return ET.fromstring(body)
+        except ET.ParseError:
+            pass
+    return result
+
+
+def count(elem: ET.Element) -> int:
+    return sum(1 for _ in elem.iter())
 
 
 # --------------------------------------------------------------------------------------
@@ -222,6 +239,7 @@ class Session:
         self._config: ET.Element | None = None
         self._hits: dict[str, dict[str, dict]] = {}
         self.notes: list[str] = []
+        self.described = False
 
     def op(self, cmd_xml: str) -> ET.Element:
         root = api_call(self.host, {"type": "op", "cmd": cmd_xml},
@@ -234,20 +252,37 @@ class Session:
         if self._config is not None:
             return self._config
         try:
-            self._config = self.op("<show><config><merged></merged></config></show>")
+            merged = as_xml(self.op("<show><config><merged></merged></config></show>"))
+            if count(merged) < 20:
+                raise ApiError(f"merged config looks empty ({count(merged)} elements)")
+            self._config, source = merged, "merged"
         except ApiError as e:
             log.info("[%s] merged config unavailable (%s); using running + pushed", self.host, e)
             box = ET.Element("combined")
-            box.append(self.op("<show><config><running></running></config></show>"))
+            box.append(as_xml(self.op("<show><config><running></running></config></show>")))
             try:
-                pushed = self.op("<show><config><pushed-shared-policy></pushed-shared-policy>"
-                                 "</config></show>")
+                pushed = as_xml(self.op("<show><config><pushed-shared-policy>"
+                                        "</pushed-shared-policy></config></show>"))
                 wrap = ET.SubElement(box, "panorama")
                 wrap.append(pushed)
             except ApiError:
                 pass                       # not Panorama-managed: nothing pushed
-            self._config = box
+            self._config, source = box, "running+pushed"
+        log.info("[%s] config read (%s): %d elements", self.host, source, count(self._config))
         return self._config
+
+    def describe(self) -> str:
+        """Where policy/profile containers sit in the config (tag paths only, no values),
+        logged when a report finds nothing, so the layout can be checked."""
+        wanted = {"profiles", "url-filtering", "custom-url-category", "address", "rulebase",
+                  "pre-rulebase", "post-rulebase", "profile-group"}
+        paths: list[str] = []
+        for el, anc in walk(self.config()):
+            if el.tag in wanted and len(el):
+                p = "/".join(a.tag for a in anc) + "/" + el.tag
+                if p not in paths:
+                    paths.append(p)
+        return "; ".join(paths[:25]) or "(none of the expected sections found)"
 
     def vsys_names(self) -> list[str]:
         if self.settings.target_vsys:
@@ -547,6 +582,24 @@ def interfaces(s: Session) -> list[dict]:
     return rows
 
 
+def system_info(s: Session) -> dict:
+    res = s.op("<show><system><info></info></system></show>")
+    system = res.find("system")
+    if system is None:
+        system = res
+    row: dict[str, str] = {}
+    for child in system:
+        kids = list(child)
+        if not kids:
+            row[child.tag] = (child.text or "").strip()
+        elif child.tag == "plugin_versions":
+            # <entry name="dlp"><pkginfo>dlp-5.0.3</pkginfo></entry> -> "dlp-5.0.3; ..."
+            row["plugins"] = "; ".join(text(e, "pkginfo") or e.get("name", "") for e in kids)
+        else:
+            row.update(flatten(child, f"{child.tag}/"))
+    return row
+
+
 def licenses(s: Session) -> list[dict]:
     res = s.op("<request><license><info></info></license></request>")
     return [{"feature": text(e, "feature"), "description": text(e, "description"),
@@ -570,8 +623,7 @@ class Report:
 
 CATALOG: list[Report] = [
     # Device health
-    Report("sysinfo", "Device", "System info",
-           op_report("<show><system><info></info></system></show>")),
+    Report("sysinfo", "Device", "System info", system_info),
     Report("licenses", "Device", "Licenses", licenses),
     Report("interfaces", "Device", "Interfaces", interfaces),
     Report("sessions", "Device", "Session table summary",
@@ -696,6 +748,10 @@ def _collect(host: str, key: str, reports: list[Report], settings: pr.Settings,
             cr.parsed = rep.run(s)
             if isinstance(cr.parsed, list):
                 cr.raw = f"{len(cr.parsed)} rows"
+                if not cr.parsed and rep.uses_config and not s.described:
+                    s.described = True
+                    log.info("[%s] '%s' found nothing. Config layout: %s",
+                             host, rep.label, s.describe())
         except AuthError:
             raise
         except ApiError as e:
