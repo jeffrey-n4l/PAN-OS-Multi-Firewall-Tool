@@ -23,7 +23,7 @@ a = Analysis(
     datas=template_datas,
     # ntc-templates ships its TextFSM templates as data files that PyInstaller
     # doesn't see by itself; collect them so parsing keeps working when bundled.
-    hiddenimports=["pan_runner"],
+    hiddenimports=["pan_runner", "pan_api"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

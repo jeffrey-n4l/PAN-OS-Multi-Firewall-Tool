@@ -406,51 +406,73 @@ def write_outputs(run_dir: Path, results: list[DeviceResult], commands: list[str
     }
     json_path.write_text(json.dumps(payload, indent=2, default=str))
 
-    # CSV: one row per firewall per command; parsed fields become columns.
-    # Kept short on purpose: attempts/duration/parser etc. stay in the JSON and run.log.
-    # "command" is only needed to tell rows apart when more than one command was run.
-    base_cols = ["host", "status"] + (["command"] if len(commands) > 1 else [])
-    internal_cols = {"attempts", "duration_s", "command", "parser", "error"}
+    # CSV: one file per command when several were run (their columns differ), otherwise
+    # one file. Rows: one per firewall, or one per item for table-style output (rules,
+    # objects, interfaces...). attempts/duration/parser stay in the JSON and run.log.
+    if len(commands) <= 1:
+        _write_csv(csv_path, results, None)
+    else:
+        csv_path = run_dir                     # caller shows the folder
+        used: set[str] = set()
+        for cmd in commands:
+            slug = re.sub(r"[^a-z0-9]+", "-", cmd.lower()).strip("-")[:40] or "command"
+            while slug in used:
+                slug += "-2"
+            used.add(slug)
+            _write_csv(run_dir / f"results_{run_dir.name}_{slug}.csv", results, cmd)
+    return json_path, csv_path
+
+
+def _write_csv(path: Path, results: list[DeviceResult], only_command: str | None) -> None:
+    base_cols = ["host", "status"]
     rows: list[dict[str, Any]] = []
     extra_cols: list[str] = []
 
     def add_col(c: str) -> None:
-        if c not in extra_cols and c not in base_cols and c not in internal_cols:
+        if c not in extra_cols and c not in base_cols and c != "error":
             extra_cols.append(c)
 
+    def cell(v: Any) -> Any:
+        return v if not isinstance(v, (list, dict)) else json.dumps(v)
+
     for r in results:
-        common = {"host": r.host, "status": r.status, "attempts": r.attempts,
-                  "duration_s": r.duration_s}
-        if not r.results:
+        common = {"host": r.host, "status": r.status}
+        cmds = [c for c in r.results if only_command is None or c.command == only_command]
+        if not cmds:
             rows.append({**common, "error": r.error})
             continue
-        for c in r.results:
-            row = {**common, "command": c.command, "parser": c.parser, "error": c.error}
+        for c in cmds:
             parsed = c.parsed
-            if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
-                parsed = parsed[0]
+            if isinstance(parsed, list) and parsed and all(isinstance(p, dict) for p in parsed):
+                for item in parsed:                       # one row per rule/object/...
+                    row = {**common, "error": c.error}
+                    for k, v in item.items():
+                        add_col(str(k).lower())
+                        row[str(k).lower()] = cell(v)
+                    rows.append(row)
+                continue
+            row = {**common, "error": c.error}
             if isinstance(parsed, dict):
                 for k, v in parsed.items():
-                    col = str(k).lower()
-                    add_col(col)
-                    row[col] = v if not isinstance(v, (list, dict)) else json.dumps(v)
-            elif isinstance(parsed, list):
-                add_col("parsed_json")
-                row["parsed_json"] = json.dumps(parsed)
+                    add_col(str(k).lower())
+                    row[str(k).lower()] = cell(v)
+            elif isinstance(parsed, list):                # empty table, or odd shapes
+                if parsed:
+                    add_col("output")
+                    row["output"] = json.dumps(parsed)
             else:
                 add_col("output")
                 row["output"] = (c.raw or "").strip()
             rows.append(row)
 
-    with csv_path.open("w", newline="") as f:
-        # Leave out columns that are empty for every firewall
+    with path.open("w", newline="") as f:
+        # Leave out columns that are empty for every row
         extra_cols = [c for c in extra_cols if any(str(r.get(c, "")).strip() for r in rows)]
         if any(str(r.get("error", "")).strip() for r in rows):
             extra_cols.append("error")         # only when something actually failed
         w = csv.DictWriter(f, fieldnames=base_cols + extra_cols, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
-    return json_path, csv_path
 
 
 # --------------------------------------------------------------------------------------

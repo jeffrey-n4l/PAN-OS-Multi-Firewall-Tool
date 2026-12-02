@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import faulthandler
 import json
+import os
 import queue
 import re
 import traceback
@@ -24,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+import pan_api as api
 import pan_runner as pr
 
 
@@ -66,6 +68,20 @@ def summarize(dr: pr.DeviceResult) -> str:
     """One-line summary of a firewall's result for the table."""
     if not dr.results:
         return ""
+    if dr.results[0].parser == "api":
+        parts = []
+        for r in dr.results:
+            p = r.parsed
+            if r.error:
+                parts.append(f"{r.command}: error")
+            elif isinstance(p, list):
+                parts.append(f"{r.command}: {len(p)}")
+            elif isinstance(p, dict) and len(dr.results) == 1:
+                keys = [k for k in SUMMARY_KEYS if p.get(k)] or [k for k, v in p.items() if v]
+                parts.append("   ".join(f"{k}={p[k]}" for k in keys[:5]))
+            else:
+                parts.append(f"{r.command}: ok")
+        return "  |  ".join(parts)
     if len(dr.results) > 1 and dr.results[-1].parser in ("validate", "commit", "raw") \
             and any(r.parser == "validate" for r in dr.results):
         v = next(r for r in dr.results if r.parser == "validate")
@@ -80,12 +96,32 @@ def summarize(dr: pr.DeviceResult) -> str:
     return " ".join(str(dr.results[0].raw or "").split())[:150]
 
 
+def format_parsed(parsed, limit: int = 300) -> str:
+    """Readable text for the detail window: key/value pairs or one block per row."""
+    if isinstance(parsed, dict):
+        w = max((len(str(k)) for k in parsed), default=0)
+        return "\n".join(f"{k:<{w}} : {v}" for k, v in parsed.items())
+    if isinstance(parsed, list):
+        if not parsed:
+            return "(none)"
+        blocks = []
+        for i, row in enumerate(parsed[:limit], 1):
+            if isinstance(row, dict):
+                blocks.append(f"[{i}] " + "\n    ".join(
+                    f"{k}: {v}" for k, v in row.items() if str(v).strip()))
+            else:
+                blocks.append(f"[{i}] {row}")
+        more = f"\n… {len(parsed) - limit} more in the CSV" if len(parsed) > limit else ""
+        return f"{len(parsed)} rows\n\n" + "\n".join(blocks) + more
+    return str(parsed or "")
+
+
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("PAN-OS Multi-Firewall Runner")
-        self.geometry("1100x720")
-        self.minsize(900, 600)
+        self.geometry("1300x880")
+        self.minsize(1000, 700)
 
         self.hosts: list[str] = []
         self.results: dict[str, pr.DeviceResult] = {}
@@ -115,7 +151,7 @@ class App(tk.Tk):
 
         # Devices
         dev = ttk.LabelFrame(top, text="1. Firewalls (one IP per line)")
-        dev.pack(side="left", fill="both", expand=True, padx=(0, 6))
+        dev.pack(side="left", fill="both", expand=True)
         self.file_var = tk.StringVar()
         row = ttk.Frame(dev)
         row.pack(fill="x", padx=6, pady=6)
@@ -124,10 +160,43 @@ class App(tk.Tk):
         self.count_var = tk.StringVar(value="No device file loaded")
         ttk.Label(dev, textvariable=self.count_var).pack(anchor="w", padx=6, pady=(0, 6))
 
-        # Commands
-        cmd = ttk.LabelFrame(top, text="2. Command(s) – one per line")
-        cmd.pack(side="left", fill="both", expand=True, padx=(6, 0))
-        self.cmd_text = tk.Text(cmd, height=4, width=50, font=("Menlo", 12))
+        # What to run: pick reports (API) or type CLI commands (SSH)
+        what = ttk.LabelFrame(self, text="2. What to collect")
+        what.pack(fill="x", **pad)
+        self.tabs = ttk.Notebook(what)
+        self.tabs.pack(fill="x", padx=6, pady=6)
+
+        pick = ttk.Frame(self.tabs)
+        self.tabs.add(pick, text="  Pick reports  (API – fast, read-only)  ")
+        self.report_vars: dict[str, tk.BooleanVar] = {}
+        groups: dict[str, list[api.Report]] = {}
+        for rep in api.CATALOG:
+            groups.setdefault(rep.group, []).append(rep)
+        grid = ttk.Frame(pick)
+        grid.pack(fill="x", padx=4, pady=4)
+        for col, (group, reps) in enumerate(groups.items()):
+            box = ttk.LabelFrame(grid, text=group)
+            box.grid(row=0, column=col, sticky="nsew", padx=3)
+            grid.columnconfigure(col, weight=1)
+            for rep in reps:
+                v = tk.BooleanVar(value=rep.id == "sysinfo")
+                self.report_vars[rep.id] = v
+                ttk.Checkbutton(box, text=rep.label, variable=v).pack(anchor="w", padx=4)
+        crow = ttk.Frame(pick)
+        crow.pack(fill="x", padx=6, pady=(2, 6))
+        ttk.Label(crow, text="Other show command (optional):").pack(side="left")
+        self.custom_cmd = tk.StringVar()
+        ttk.Entry(crow, textvariable=self.custom_cmd, font=("Menlo", 12)).pack(
+            side="left", fill="x", expand=True, padx=6)
+        ttk.Button(crow, text="Clear all", command=lambda: [
+            v.set(False) for v in self.report_vars.values()]).pack(side="left")
+
+        ssh = ttk.Frame(self.tabs)
+        self.tabs.add(ssh, text="  Type CLI commands  (SSH – config changes, | match)  ")
+        ttk.Label(ssh, text="One command per line. Config commands (set/delete/…) are "
+                  "always validated; see the commit option under Settings.",
+                  foreground="#666").pack(anchor="w", padx=6, pady=(6, 0))
+        self.cmd_text = tk.Text(ssh, height=5, width=50, font=("Menlo", 12))
         self.cmd_text.pack(fill="both", expand=True, padx=6, pady=6)
         self.cmd_text.insert("1.0", pr.DEFAULT_COMMAND)
 
@@ -167,6 +236,13 @@ class App(tk.Tk):
         pw_entry = ttk.Entry(cred, textvariable=self.pw, show="•", width=22)
         pw_entry.grid(row=1, column=1, padx=6, pady=2)
         pw_entry.bind("<Return>", lambda e: self.start_run())
+        self.api_key = tk.StringVar()
+        ttk.Label(cred, text="or API key").grid(row=2, column=0, sticky="w", padx=6, pady=2)
+        ttk.Entry(cred, textvariable=self.api_key, show="•", width=22).grid(
+            row=2, column=1, padx=6, pady=2)
+        ttk.Label(cred, text="API key: optional, only if one key works on every firewall",
+                  foreground="#666").grid(row=3, column=0, columnspan=2, sticky="w",
+                                          padx=6, pady=(0, 6))
 
         # Run controls
         ctl = ttk.Frame(self)
@@ -266,25 +342,51 @@ class App(tk.Tk):
         if not hosts:
             messagebox.showwarning("No firewalls", "Load a device file first.")
             return
-        cmds = self._commands()
-        if not cmds:
-            messagebox.showwarning("No command", "Enter at least one command.")
-            return
-        config_mode = any(pr.is_config_command(c) for c in cmds)
-        if config_mode and not all(pr.is_config_command(c) for c in cmds):
-            messagebox.showerror("Mixed commands", "Run 'show …' commands and 'set/delete …' "
-                                 "commands separately.")
-            return
         settings = self._settings()
         if not settings:
             return
-        if not self.user.get().strip() or not self.pw.get():
-            messagebox.showwarning("Credentials", "Enter a username and password.")
-            return
+        username, password = self.user.get().strip(), self.pw.get()
+        api_mode = self.tabs.index(self.tabs.select()) == 0
+        config_mode = False
 
-        summary = (f"Run on {len(hosts)} firewalls?\n\nMode: "
-                   f"{'CONFIGURATION' if config_mode else 'operational'}\n"
-                   + "\n".join(f"  • {c}" for c in cmds))
+        if api_mode:
+            reports = [r for r in api.CATALOG if self.report_vars[r.id].get()]
+            custom = self.custom_cmd.get().strip()
+            if custom:
+                try:
+                    reports.append(api.custom_report(custom))
+                except ValueError as e:
+                    messagebox.showerror("Other show command", str(e))
+                    return
+            if not reports:
+                messagebox.showwarning("Nothing picked", "Tick at least one report.")
+                return
+            key = self.api_key.get().strip()
+            if not key and (not username or not password):
+                messagebox.showwarning("Credentials", "Enter a username and password "
+                                       "(or an API key).")
+                return
+            cmds = [r.label for r in reports]
+            job = lambda h: api.run_on_device_api(h, reports, username, password, key, settings)
+            summary = (f"Collect from {len(hosts)} firewalls over the API (read-only)?\n\n"
+                       + "\n".join(f"  • {c}" for c in cmds))
+        else:
+            cmds = self._commands()
+            if not cmds:
+                messagebox.showwarning("No command", "Enter at least one command.")
+                return
+            config_mode = any(pr.is_config_command(c) for c in cmds)
+            if config_mode and not all(pr.is_config_command(c) for c in cmds):
+                messagebox.showerror("Mixed commands", "Run 'show …' commands and "
+                                     "'set/delete …' commands separately.")
+                return
+            if not username or not password:
+                messagebox.showwarning("Credentials", "Enter a username and password.")
+                return
+            job = lambda h: pr.run_on_device(h, cmds, config_mode, username, password, settings)
+            summary = (f"Run on {len(hosts)} firewalls over SSH?\n\nMode: "
+                       f"{'CONFIGURATION' if config_mode else 'operational'}\n"
+                       + "\n".join(f"  • {c}" for c in cmds))
         if config_mode:
             summary += ("\n\nvalidate full runs on every firewall, then: "
                         + ("COMMIT if validation passes." if settings.commit_after_validate
@@ -308,20 +410,21 @@ class App(tk.Tk):
 
         self.worker = threading.Thread(
             target=self._run_thread,
-            args=(list(hosts), cmds, config_mode, self.user.get().strip(), self.pw.get(), settings),
+            args=(list(hosts), cmds, config_mode, job, settings,
+                  "api" if api_mode else "ssh", username),
             daemon=True)
         self.worker.start()
 
-    def _run_thread(self, hosts, cmds, config_mode, username, password, settings) -> None:
+    def _run_thread(self, hosts, cmds, config_mode, job, settings, method, username) -> None:
         run_dir = pr.new_run_dir(OUTPUT_DIR)
         pr.setup_logging(run_dir)
-        pr.log.info("GUI run started: %d firewalls, mode=%s, commands=%s, user=%s",
-                    len(hosts), "config" if config_mode else "op", cmds, username)
+        pr.log.info("GUI run started: %d firewalls, via=%s, mode=%s, commands=%s, user=%s",
+                    len(hosts), method, "config" if config_mode else "op", cmds,
+                    username or "(api key)")
         t0 = time.time()
         done: list[pr.DeviceResult] = []
         pool = ThreadPoolExecutor(max_workers=settings.workers, thread_name_prefix="fw")
-        futures = {pool.submit(pr.run_on_device, h, cmds, config_mode, username, password,
-                               settings): h for h in hosts}
+        futures = {pool.submit(job, h): h for h in hosts}
         partial = run_dir / "partial_results.jsonl"
 
         def save_partial(dr: pr.DeviceResult) -> None:
@@ -447,7 +550,8 @@ class App(tk.Tk):
         if dr.error:
             txt.insert("end", f"Error    : {dr.error}\n")
         for r in dr.results:
-            txt.insert("end", f"\n{'=' * 70}\n> {r.command}\n{'=' * 70}\n{r.raw}\n")
+            body = format_parsed(r.parsed) if r.parser == "api" else r.raw
+            txt.insert("end", f"\n{'=' * 70}\n> {r.command}\n{'=' * 70}\n{body}\n")
             if r.error:
                 txt.insert("end", f"[error] {r.error}\n")
         txt.configure(state="disabled")
@@ -469,6 +573,8 @@ class App(tk.Tk):
         target = self.last_run_dir or OUTPUT_DIR
         if sys.platform == "darwin":
             subprocess.run(["open", str(target)], check=False)
+        elif sys.platform == "win32":
+            os.startfile(str(target))       # type: ignore[attr-defined]
 
     def on_quit(self) -> None:
         """Close button / Cmd+Q. If a run is going, stop it cleanly and save first."""

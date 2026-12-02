@@ -45,10 +45,29 @@ Or from a terminal:
 python pan_gui.py
 ```
 
-Pick the device file, type the command(s), set the username/password, click **Run**.
+Pick the device file, choose what to collect, set the username/password, click **Run**.
 The table fills in as each firewall finishes. Double-click a row for its full output.
 **Re-run failed** retries only the ones that didn't succeed, and **Open results folder** shows the CSV/JSON.
-Same engine and output files as the terminal version below.
+
+Section 2 has two tabs:
+
+- **Pick reports (API)**: tick the reports you want. Uses the PAN-OS XML API over HTTPS
+  (port 443 to the management IP), which is faster than SSH. It is read-only. Reports:
+  - Device: system info, licenses, interfaces, session summary, NTP, URL cloud status
+  - Policies: security rules with hit counts, unused rules (0 hits), NAT rules with hit counts, zones
+  - URL filtering: profiles, actions per category, custom URL categories, external dynamic lists
+  - Profiles & objects: profile groups, security profiles, address/service objects and groups
+  - VPN: IPsec tunnels, IKE SAs, GlobalProtect users
+
+  Rules, profiles and objects come from the firewall's merged config, so rules pushed from
+  Panorama/SCM are included (`rulebase` column: pre / local / post). **Other show command**
+  takes a simple `show …` command (e.g. `show jobs all`) or raw XML API command.
+  Login: username/password (an API key is generated per firewall), or paste one API key
+  if the same key works on every firewall. The API account needs XML API permission.
+- **Type CLI commands (SSH)**: as before. Use it for config changes or `| match`.
+
+When several reports are picked, each gets its own CSV (`results_<date_time>_<report>.csv`),
+one row per rule/object/interface, with `host` as the first column.
 
 ## Use (terminal menu)
 
