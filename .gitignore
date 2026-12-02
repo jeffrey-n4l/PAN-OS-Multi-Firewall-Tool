@@ -15,3 +15,6 @@ devices.txt
 
 # macOS
 .DS_Store
+
+# Full PAN-OS REST API definition (large; regenerate from the firewall)
+docs/*.openapi.json
