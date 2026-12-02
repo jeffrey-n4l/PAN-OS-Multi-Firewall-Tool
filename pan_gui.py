@@ -265,9 +265,10 @@ class App(tk.Tk):
         # Results table
         tbl = ttk.Frame(self)
         tbl.pack(fill="both", expand=True, **pad)
-        cols = ("host", "status", "tries", "time", "summary", "error")
+        cols = ("hostname", "host", "status", "tries", "time", "summary", "error")
         self.tree = ttk.Treeview(tbl, columns=cols, show="headings")
-        for c, w, txt in [("host", 130, "Firewall"), ("status", 85, "Status"),
+        for c, w, txt in [("hostname", 200, "Hostname"), ("host", 120, "IP"),
+                          ("status", 85, "Status"),
                           ("tries", 45, "Tries"), ("time", 60, "Time (s)"),
                           ("summary", 470, "Result"), ("error", 280, "Error")]:
             self.tree.heading(c, text=txt, command=lambda c=c: self.sort_by(c))
@@ -307,7 +308,7 @@ class App(tk.Tk):
         self.tree.delete(*self.tree.get_children())
         self.results.clear()
         for h in self.hosts:
-            self.tree.insert("", "end", iid=h, values=(h, "pending", "", "", "", ""),
+            self.tree.insert("", "end", iid=h, values=("", h, "pending", "", "", "", ""),
                              tags=("pending",))
 
     # ------------------------------------------------------------------ run
@@ -408,7 +409,8 @@ class App(tk.Tk):
             self._reset_table()
         else:
             for h in hosts:
-                self.tree.item(h, values=(h, "pending", "", "", "", ""), tags=("pending",))
+                self.tree.item(h, values=(self.tree.set(h, "hostname"), h, "pending", "", "", "", ""),
+                               tags=("pending",))
         self.progress.configure(maximum=len(hosts), value=0)
         self.stop_event.clear()
         self.run_btn.configure(state="disabled")
@@ -465,7 +467,8 @@ class App(tk.Tk):
             try:
                 with partial.open("a") as f:
                     f.write(json.dumps({
-                        "host": dr.host, "status": dr.status, "attempts": dr.attempts,
+                        "host": dr.host, "hostname": dr.hostname, "status": dr.status,
+                        "attempts": dr.attempts,
                         "duration_s": dr.duration_s, "error": dr.error,
                         "results": [{"command": c.command, "parser": c.parser,
                                      "error": c.error, "parsed": c.parsed}
@@ -554,7 +557,8 @@ class App(tk.Tk):
 
     def _show_device(self, dr: pr.DeviceResult) -> None:
         self.results[dr.host] = dr
-        vals = (dr.host, dr.status, dr.attempts, dr.duration_s, summarize(dr), dr.error)
+        vals = (dr.hostname, dr.host, dr.status, dr.attempts, dr.duration_s, summarize(dr),
+                dr.error)
         if self.tree.exists(dr.host):
             self.tree.item(dr.host, values=vals, tags=(STATUS_TAGS.get(dr.status, "bad"),))
         else:
@@ -584,14 +588,14 @@ class App(tk.Tk):
             return
         dr = self.results[sel[0]]
         win = tk.Toplevel(self)
-        win.title(f"{dr.host} – {dr.status}")
+        win.title(f"{dr.hostname or dr.host} ({dr.host}) – {dr.status}")
         win.geometry("800x550")
         txt = tk.Text(win, wrap="none", font=("Menlo", 11))
         sb = ttk.Scrollbar(win, orient="vertical", command=txt.yview)
         txt.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         txt.pack(fill="both", expand=True)
-        txt.insert("end", f"Firewall : {dr.host}\nStatus   : {dr.status}\n"
+        txt.insert("end", f"Firewall : {dr.hostname or '?'} ({dr.host})\nStatus   : {dr.status}\n"
                           f"Attempts : {dr.attempts}\nTime     : {dr.duration_s}s\n")
         if dr.error:
             txt.insert("end", f"Error    : {dr.error}\n")

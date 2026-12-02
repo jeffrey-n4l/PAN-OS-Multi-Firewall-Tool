@@ -90,6 +90,7 @@ class CommandResult:
 class DeviceResult:
     host: str
     status: str = "pending"         # success | failed | auth_failed | partial
+    hostname: str = ""              # the firewall's own name, when it could be read
     attempts: int = 0
     error: str = ""
     started: str = ""
@@ -267,6 +268,10 @@ def run_on_device(host: str, commands: list[str], config_mode: bool,
         try:
             log.info("[%s] connecting (attempt %d/%d)", host, attempt, settings.retries + 1)
             with ConnectHandler(**device) as conn:
+                try:                                # prompt is "user@hostname"
+                    dr.hostname = (conn.base_prompt or "").split("@")[-1].strip()
+                except Exception:
+                    pass
                 if settings.target_vsys:
                     out = conn.send_command(
                         f"set system setting target-vsys {settings.target_vsys}",
@@ -392,7 +397,8 @@ def write_outputs(run_dir: Path, results: list[DeviceResult], commands: list[str
         "commands": commands,
         "devices": [
             {
-                "host": r.host, "status": r.status, "attempts": r.attempts,
+                "host": r.host, "hostname": r.hostname, "status": r.status,
+                "attempts": r.attempts,
                 "error": r.error, "started": r.started, "finished": r.finished,
                 "duration_s": r.duration_s,
                 "results": [
@@ -423,8 +429,20 @@ def write_outputs(run_dir: Path, results: list[DeviceResult], commands: list[str
     return json_path, csv_path
 
 
+def _ip_sort_key(host: str) -> tuple:
+    try:
+        return (0, int(ipaddress.ip_address(host)), "")
+    except ValueError:
+        return (1, 0, host.lower())
+
+
 def _write_csv(path: Path, results: list[DeviceResult], only_command: str | None) -> None:
-    base_cols = ["host", "status"]
+    # Grouped by firewall: hostname first, rows sorted by hostname (firewalls whose name
+    # couldn't be read, e.g. unreachable ones, go last, by IP). Each firewall's own
+    # rows keep their order (rule position etc.).
+    base_cols = (["hostname"] if any(r.hostname for r in results) else []) + ["host", "status"]
+    results = sorted(results, key=lambda r: (not r.hostname, r.hostname.lower(),
+                                             _ip_sort_key(r.host)))
     rows: list[dict[str, Any]] = []
     extra_cols: list[str] = []
 
@@ -436,7 +454,7 @@ def _write_csv(path: Path, results: list[DeviceResult], only_command: str | None
         return v if not isinstance(v, (list, dict)) else json.dumps(v)
 
     for r in results:
-        common = {"host": r.host, "status": r.status}
+        common = {"hostname": r.hostname, "host": r.host, "status": r.status}
         cmds = [c for c in r.results if only_command is None or c.command == only_command]
         if not cmds:
             rows.append({**common, "error": r.error})

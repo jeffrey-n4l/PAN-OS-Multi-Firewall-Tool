@@ -198,6 +198,8 @@ def location(ancestors: tuple) -> str:
             parts.append(a.get("name", ""))
         elif a.tag == "entry" and parent == "device-group":
             parts.append(f"dg:{a.get('name', '')}")
+    # Pushed config has <panorama> twice (our wrapper + the firewall's own): drop repeats
+    parts = [p for i, p in enumerate(parts) if i == 0 or p != parts[i - 1]]
     return " / ".join(parts) or "local"
 
 
@@ -791,6 +793,20 @@ def _collect(host: str, key: str, reports: list[Report], settings: pr.Settings,
     return s
 
 
+def _hostname(s: Session, dr: pr.DeviceResult) -> str:
+    """The firewall's hostname: from System info if that report ran, else one small
+    extra request. Never fails the firewall."""
+    for cr in dr.results:
+        if isinstance(cr.parsed, dict) and cr.parsed.get("hostname"):
+            return cr.parsed["hostname"]
+    try:
+        return s.op("<show><system><info></info></system></show>").findtext(
+            "system/hostname", "").strip()
+    except Exception as e:
+        log.info("[%s] could not read hostname: %s", s.host, e)
+        return ""
+
+
 def run_on_device_api(host: str, reports: list[Report], username: str, password: str,
                       api_key: str, settings: pr.Settings) -> pr.DeviceResult:
     dr = pr.DeviceResult(host=host, started=datetime.now().isoformat(timespec="seconds"))
@@ -813,6 +829,7 @@ def run_on_device_api(host: str, reports: list[Report], username: str, password:
             else:
                 s = _collect(host, keygen(host, username, password, settings.conn_timeout),
                              reports, settings, dr)
+            dr.hostname = _hostname(s, dr)
             errors = [r for r in dr.results if r.error]
             dr.status = ("success" if not errors else
                          "partial" if len(errors) < len(dr.results) else "failed")
