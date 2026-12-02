@@ -230,6 +230,14 @@ def count(elem: ET.Element) -> int:
     return sum(1 for _ in elem.iter())
 
 
+def has_policy(cfg: ET.Element) -> bool:
+    """Does this config contain any rules, profiles or objects at all?"""
+    return any(el.tag in ("rulebase", "pre-rulebase", "post-rulebase", "profiles",
+                          "address", "profile-group") and len(el)
+               and not any(a.tag == "network" for a in anc)
+               for el, anc in walk(cfg))
+
+
 # --------------------------------------------------------------------------------------
 # One firewall's API session (caches the config and hit counts between reports)
 # --------------------------------------------------------------------------------------
@@ -256,6 +264,21 @@ class Session:
             if count(merged) < 20:
                 raise ApiError(f"merged config looks empty ({count(merged)} elements)")
             self._config, source = merged, "merged"
+            if not has_policy(merged):
+                # Seen on Panorama-managed firewalls: the merged view only has the
+                # network section. Add what Panorama pushed (rules, profiles, objects).
+                box = ET.Element("combined")
+                box.append(merged)
+                try:
+                    pushed = as_xml(self.op("<show><config><pushed-shared-policy>"
+                                            "</pushed-shared-policy></config></show>"))
+                    log.info("[%s] merged config has no policy; pushed-shared-policy: "
+                             "%d elements", self.host, count(pushed))
+                    ET.SubElement(box, "panorama").append(pushed)
+                except ApiError as e:
+                    log.info("[%s] merged config has no policy and pushed-shared-policy "
+                             "failed: %s", self.host, e)
+                self._config, source = box, "merged+pushed"
         except ApiError as e:
             log.info("[%s] merged config unavailable (%s); using running + pushed", self.host, e)
             box = ET.Element("combined")
@@ -277,12 +300,15 @@ class Session:
         wanted = {"profiles", "url-filtering", "custom-url-category", "address", "rulebase",
                   "pre-rulebase", "post-rulebase", "profile-group"}
         paths: list[str] = []
+        top: list[str] = []
         for el, anc in walk(self.config()):
-            if el.tag in wanted and len(el):
-                p = "/".join(a.tag for a in anc) + "/" + el.tag
-                if p not in paths:
-                    paths.append(p)
-        return "; ".join(paths[:25]) or "(none of the expected sections found)"
+            p = "/".join(a.tag for a in anc) + "/" + el.tag
+            if len(anc) <= 5 and el.tag != "entry" and "network" not in p and p not in top:
+                top.append(p)                       # overall skeleton, a few levels deep
+            if el.tag in wanted and len(el) and "/network/" not in p and p not in paths:
+                paths.append(p)
+        return ("sections: " + ("; ".join(paths[:25]) or "(no policy/profile sections)")
+                + " | outline: " + "; ".join(top[:40]))
 
     def vsys_names(self) -> list[str]:
         if self.settings.target_vsys:
