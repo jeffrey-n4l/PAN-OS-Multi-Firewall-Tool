@@ -10,9 +10,7 @@ CLI commands.
 Go to the [**Releases**](../../releases/latest) page and download the file for your system:
 
 - **Mac** — `PAN-OS-Runner-mac.zip`
-- **Windows** — `PAN-OS-Runner-windows.zip`. The Windows build of the latest version is
-  on its way; until then, use the previous version from the
-  [v1.0.0 release](../../releases/tag/v1.0.0) (SSH commands only, no report picker).
+- **Windows** — `PAN-OS-Runner-windows.zip`
 
 You don't need Python or anything else installed — the app includes everything.
 
