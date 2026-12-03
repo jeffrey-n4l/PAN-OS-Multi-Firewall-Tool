@@ -1,20 +1,17 @@
-# Build artifacts
-build/
-dist/
-*.spec.bak
-.venv/
-.venv-win/
+# Python
 __pycache__/
 *.pyc
+.venv/
+.venv-win/
 
-# Runtime output
+# Results and logs from runs
 output/
 
-# Your real firewall list (keep private)
+# Your real firewall list (keep private; devices.example.txt shows the format)
 devices.txt
 
 # macOS
 .DS_Store
 
-# Full PAN-OS REST API definition (large; regenerate from the firewall)
+# Full PAN-OS REST API definition (large; regenerate from a firewall)
 docs/*.openapi.json

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-pan_runner.py - Run PAN-OS CLI commands on many Palo Alto firewalls at once over SSH.
+runner.py - Run PAN-OS CLI commands on many Palo Alto firewalls at once over SSH.
 
   * Interactive menu (load devices, pick commands, adjust settings, run)
   * Firewalls read from a plain text file, one IP/hostname per line (# comments allowed)
@@ -10,7 +10,7 @@ pan_runner.py - Run PAN-OS CLI commands on many Palo Alto firewalls at once over
     exists, otherwise "key: value" parsing, otherwise raw text)
   * Configuration commands (set/delete/...) -> always run `validate full`; you choose
     whether to only validate (then revert) or commit when validation passes
-  * Results saved as JSON + CSV, plus a log file, under ./output/<timestamp>/
+  * Results saved as JSON + CSV, plus a log file, under output/<timestamp>/ in the project folder
 
 Tested against the Netmiko "paloalto_panos" driver. Target: PAN-OS 11.2.x, Python 3.13.
 """
@@ -45,7 +45,9 @@ except ImportError:
 # --------------------------------------------------------------------------------------
 # Defaults (all adjustable from the Settings menu)
 # --------------------------------------------------------------------------------------
-DEFAULT_DEVICE_FILE = "devices.txt"
+# The project folder (one up from this package): devices.txt and output/ live there.
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_DEVICE_FILE = str(PROJECT_DIR / "devices.txt")
 DEFAULT_COMMAND = "show system info"
 DEFAULT_WORKERS = 10
 DEFAULT_RETRIES = 3
@@ -53,7 +55,7 @@ DEFAULT_CONN_TIMEOUT = 30       # seconds to establish SSH
 DEFAULT_READ_TIMEOUT = 120      # seconds to wait for a command's output
 VALIDATE_TIMEOUT = 600          # seconds to wait for a validate job to finish
 COMMIT_TIMEOUT = 900            # seconds to wait for a commit to finish
-OUTPUT_ROOT = Path("output")
+OUTPUT_ROOT = PROJECT_DIR / "output"
 
 # First word of a command that means "this is a configuration-mode command"
 CONFIG_VERBS = {"set", "delete", "edit", "rename", "move", "copy", "clone",

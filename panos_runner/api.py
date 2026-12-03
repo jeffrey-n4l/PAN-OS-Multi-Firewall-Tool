@@ -1,5 +1,5 @@
 """
-pan_api.py - Read-only PAN-OS XML API engine for the multi-firewall tool.
+api.py - Read-only PAN-OS XML API engine for the multi-firewall tool.
 
 Faster than SSH: each question is one HTTPS request, with no login banner, prompt or
 paging to wait for. Everything here only READS from the firewall (op "show" commands and
@@ -29,7 +29,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-import pan_runner as pr
+from . import runner as pr
 
 log = pr.log
 # Firewalls almost always use self-signed management certificates.

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Double-click to open the PAN-OS Multi-Firewall Runner GUI.
+# Double-click in Finder to open the PAN-OS multi-firewall tool.
 # The GUI keeps running on its own, so this Terminal window closes by itself.
 
 cd "${0:A:h}" || exit 1          # folder this file lives in
@@ -27,7 +27,7 @@ fi
 mkdir -p output
 echo "Starting PAN-OS Runner with $PY ..."
 # Detached, so closing this window can't kill the GUI. Console messages go to a log file.
-nohup "$PY" pan_gui.py >> output/gui_console.log 2>&1 &
+nohup "$PY" -m panos_runner >> output/gui_console.log 2>&1 &
 disown
 
 # Close this Terminal window once the script has finished.

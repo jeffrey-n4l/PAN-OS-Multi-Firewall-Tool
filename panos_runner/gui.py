@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-pan_gui.py - Simple desktop GUI for pan_runner.py (same engine, same output files).
+gui.py - Desktop GUI for the multi-firewall tool (API reports and SSH commands).
 
-Run:  python pan_gui.py
-Uses Tkinter (bundled with python.org Python on macOS) - no extra packages needed
-beyond pan_runner's own requirements (netmiko).
+Run from the project folder:  python3 -m panos_runner
+Uses Tkinter (bundled with python.org Python) - no extra packages beyond netmiko.
 """
 
 from __future__ import annotations
@@ -25,25 +24,11 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-import pan_api as api
-import pan_runner as pr
+from . import api
+from . import runner as pr
 
 
-def _base_dir() -> Path:
-    """Where to read devices.txt and write output/.
-
-    Running as a plain script: the folder the .py files live in.
-    Running as a bundled app (PyInstaller): a visible folder in the user's home,
-    because the app bundle itself is read-only / hidden and gets replaced on update.
-    """
-    if getattr(sys, "frozen", False):
-        base = Path.home() / "PAN-OS Runner"
-        base.mkdir(parents=True, exist_ok=True)
-        return base
-    return Path(__file__).resolve().parent
-
-
-APP_DIR = _base_dir()
+APP_DIR = pr.PROJECT_DIR      # devices.txt and output/ live here
 OUTPUT_DIR = APP_DIR / "output"
 ERROR_LOG = OUTPUT_DIR / "gui_errors.log"
 
@@ -138,7 +123,7 @@ class App(tk.Tk):
 
         self._build_ui()
         pr.setup_logging()
-        default = APP_DIR / pr.DEFAULT_DEVICE_FILE
+        default = Path(pr.DEFAULT_DEVICE_FILE)
         if default.is_file():
             self.load_file(str(default))
         self.after(150, self._drain_events)
