@@ -182,6 +182,16 @@ class App(tk.Tk):
                 v = tk.BooleanVar(value=rep.id == "sysinfo")
                 self.report_vars[rep.id] = v
                 ttk.Checkbutton(box, text=rep.label, variable=v).pack(anchor="w", padx=4)
+                if rep.id == "software":
+                    srow = ttk.Frame(box)
+                    srow.pack(fill="x", padx=(24, 4), pady=(0, 2))
+                    ttk.Label(srow, text="Version:").pack(side="left")
+                    self.sw_versions = tk.StringVar()
+                    ttk.Entry(srow, textvariable=self.sw_versions, width=14).pack(
+                        side="left", fill="x", expand=True, padx=(4, 0))
+                    # Typing a version ticks the box
+                    self.sw_versions.trace_add("write", lambda *_, v=v: v.set(
+                        True) if self.sw_versions.get().strip() else None)
         crow = ttk.Frame(pick)
         crow.pack(fill="x", padx=6, pady=(2, 6))
         ttk.Label(crow, text="Other show command (optional):").pack(side="left")
@@ -352,7 +362,8 @@ class App(tk.Tk):
         prepare = None
 
         if api_mode:
-            reports = [r for r in api.CATALOG if self.report_vars[r.id].get()]
+            reports = [api.software_report(self.sw_versions.get()) if r.id == "software"
+                       else r for r in api.CATALOG if self.report_vars[r.id].get()]
             custom = self.custom_cmd.get().strip()
             if custom:
                 try:

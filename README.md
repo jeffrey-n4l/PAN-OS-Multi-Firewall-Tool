@@ -53,7 +53,12 @@ Section 2 has two tabs:
 
 - **Pick reports (API)**: tick the reports you want. Uses the PAN-OS XML API over HTTPS
   (port 443 to the management IP), which is faster than SSH. It is read-only. Reports:
-  - Device: system info, licenses, interfaces, session summary, NTP, URL cloud status
+  - Device: system info, licenses, software check, interfaces, session summary, NTP, URL cloud status
+  - **Software check**: type one or more PAN-OS versions in its *Version* box (e.g.
+    `11.2.10-h17`, or several separated by commas). Each firewall gets one row per version
+    with the running version, `downloaded` yes/no and `is running` yes/no. Leave the box
+    empty to list every image that's downloaded. It reads the firewall's own image list
+    (`request system software info`) and never contacts the update server.
   - Policies: security rules with hit counts, unused rules (0 hits), NAT rules with hit counts, zones
   - URL filtering: profiles, actions per category, custom URL categories, external dynamic lists
   - Profiles & objects: profile groups, security profiles, address/service objects and groups

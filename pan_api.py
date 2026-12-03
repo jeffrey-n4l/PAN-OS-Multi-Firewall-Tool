@@ -168,6 +168,9 @@ def generic_rows(result: ET.Element) -> list[dict] | dict:
         entries = c.findall("entry")
         if entries:
             return [flatten(e) for e in entries]
+    nested = _wrapped_list(result)
+    if nested:
+        return [flatten(e) for e in nested]
     flat = flatten(result)
     if flat:
         # A lone wrapper (<result><system>...</system></result>) -> unwrap it
@@ -175,6 +178,22 @@ def generic_rows(result: ET.Element) -> list[dict] | dict:
             return flatten(kids[0])
         return flat
     return {"output": " ".join((result.text or "").split())}
+
+
+def _wrapped_list(el: ET.Element, depth: int = 0) -> list[ET.Element]:
+    """Entries behind a chain of wrappers, e.g. <sw-updates><msg/><versions><entry>...
+    Follows the only nested child at each level, and gives up when a level also holds
+    real data of its own (like <system> with plugin entries beside dozens of fields)."""
+    if depth > 4:
+        return []
+    entries = el.findall("entry")
+    if entries and depth:
+        return entries
+    nested = [c for c in el if list(c)]
+    filled = [c for c in el if not list(c) and (c.text or "").strip()]
+    if len(nested) != 1 or len(filled) > 2:
+        return []
+    return _wrapped_list(nested[0], depth + 1)
 
 
 def epoch(value: str) -> str:
@@ -636,6 +655,43 @@ def licenses(s: Session) -> list[dict]:
             for e in res.iter("entry")]
 
 
+def software_check(s: Session, versions: list[str] | None = None) -> list[dict]:
+    """PAN-OS images on the firewall. With versions: one row per version saying whether
+    it's downloaded. Without: every image that's downloaded or running.
+
+    Uses 'request system software info', which only reads the firewall's own list (it
+    doesn't contact the update server, unlike 'request system software check')."""
+    res = s.op("<request><system><software><info></info></software></system></request>")
+    images = {text(e, "version"): e for e in res.iter("entry") if text(e, "version")}
+    running = next((v for v, e in images.items() if text(e, "current") == "yes"), "")
+    if not running:
+        info = s.op("<show><system><info></info></system></show>")
+        running = text(info.find("system") if info.find("system") is not None else info,
+                       "sw-version")
+
+    def row(version: str, e: ET.Element | None) -> dict:
+        downloaded = e is not None and text(e, "downloaded") == "yes"
+        return {"running": running, "version": version,
+                "downloaded": "yes" if downloaded else "no",
+                "is running": "yes" if version == running else "no",
+                "file": text(e, "filename") if e is not None else "",
+                "released": text(e, "released-on") if e is not None else ""}
+
+    if versions:
+        return [row(v, images.get(v)) for v in versions]
+    rows = [row(v, e) for v, e in images.items()
+            if text(e, "downloaded") == "yes" or v == running]
+    return rows or [row(running, None)]
+
+
+def software_report(versions_text: str) -> "Report":
+    """The software check for the versions typed in the GUI (comma/space separated)."""
+    versions = [v for v in re.split(r"[,\s]+", versions_text.strip()) if v]
+    label = ("Software check: " + ", ".join(versions)) if versions else \
+        "Software check: downloaded images"
+    return Report("software", "Device", label, lambda s: software_check(s, versions))
+
+
 def op_report(cmd_xml: str) -> Callable[[Session], Any]:
     return lambda s: generic_rows(s.op(cmd_xml))
 
@@ -653,6 +709,7 @@ CATALOG: list[Report] = [
     # Device health
     Report("sysinfo", "Device", "System info", system_info),
     Report("licenses", "Device", "Licenses", licenses),
+    Report("software", "Device", "Software check", software_check),
     Report("interfaces", "Device", "Interfaces", interfaces),
     Report("sessions", "Device", "Session table summary",
            op_report("<show><session><info></info></session></show>")),
